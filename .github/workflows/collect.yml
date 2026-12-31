@@ -1,0 +1,92 @@
+# 采集与定时发布流水线
+# 流程：采集优惠商品 → 写入排期队列 → 到点写入 js/data.js → 提交 → 部署到 GitHub Pages
+#
+# 使用前准备：
+#   1. 仓库 Settings → Pages → Source 选择 "GitHub Actions"
+#   2. 仓库 Settings → Secrets and variables → Actions 新增：
+#        TB_APP_KEY      淘宝开放平台 App Key
+#        TB_APP_SECRET   淘宝开放平台 App Secret
+#        TB_ADZONE_ID    淘宝客推广位 ID（adzone_id）
+#        TB_SITE_ID      站点 ID（选填）
+#   3. 如需调整关键词、价格区间、排期间隔，改 tools/config.js，无需改本文件
+#   4. 定时任务使用 UTC 时间；下面 cron 表示每 2 小时（北京时间整点）运行一次
+#      注意：公开仓库 60 天无任何提交时 GitHub 会自动停用定时任务
+
+name: 采集与定时发布
+
+on:
+  schedule:
+    - cron: "0 */2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: collect-publish-pages
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 准备 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: 采集优惠商品并写入排期队列
+        run: node tools/collect.js
+        env:
+          TB_APP_KEY: ${{ secrets.TB_APP_KEY }}
+          TB_APP_SECRET: ${{ secrets.TB_APP_SECRET }}
+          TB_ADZONE_ID: ${{ secrets.TB_ADZONE_ID }}
+          TB_SITE_ID: ${{ secrets.TB_SITE_ID }}
+
+      - name: 把到点文章写入站点数据
+        run: node tools/publish.js
+
+      - name: 提交数据变更
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add js/data.js queue/queue.json
+          if git diff --cached --quiet; then
+            echo "无数据变更，跳过提交"
+          else
+            git commit -m "chore: 采集与定时发布 $(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')"
+            git push
+          fi
+
+  deploy:
+    needs: collect
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 组装静态站点文件
+        run: |
+          mkdir -p _site
+          cp index.html _site/
+          cp -r css js _site/
+
+      - name: 配置 Pages
+        uses: actions/configure-pages@v5
+
+      - name: 上传站点文件
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: 部署到 GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
